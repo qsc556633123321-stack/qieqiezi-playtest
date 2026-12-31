@@ -105,7 +105,7 @@ function move(p,input,emit){
  if(dx)p.dir=dx
  if(input.jump&&p.ground){p.v=-540;p.ground=false;p.land=0}
  let follow=action(p,input.edges||[],emit),old=p.x
- p.x=clamp(p.x+follow+(dx*200+p.push)/HZ,24,2856)
+ p.x=clamp(p.x+follow+(dx*(p.choice&&p.holding?120:200)+p.push)/HZ,24,2856)
  p.push=Math.sign(p.push)*Math.max(0,Math.abs(p.push)-18)
  let surface=floor
  for(let [x,w,h] of boxes){
