@@ -9,17 +9,22 @@ function create(choices=[0],chapter=1,level=1){
   slot:i+1,choice,x:100,y:floor,v:0,dir:1,hp:3,safe:0,act:null,chain:0,charge:0,stop:0,push:0,land:0,ground:true,walk:0,
   holding:false,buffer:false,comboFace:1,aim:1
  }))
- if(players.length===1&&(level===2||level===3)){
-  Object.assign(players[0],{level,skill:false,chargeLimit:48})
+ if(level===2||level===3){
+  for(const p of players)Object.assign(p,{level,skill:false,chargeLimit:48})
  }
  const mobs=[[620,840],[1040,1280],[1680,1870],[2110,2450]].map(([a,b],id)=>({
   id,a,b,x:(a+b)/2,dir:-1,hp:players.length+1,flash:0,stun:0,stop:0,fade:0
  }))
  const state={tick:0,mode:'play',score:0,players,mobs}
- if(chapter===2&&players.length===1){
+ if(chapter===2){
   state.lights=[0,0]
-  mobs[3].hp=5
-  mobs[3].lead={age:-1,origin:0,face:-1,spent:false}
+  const singer=mobs[3]
+  singer.hp=players.length===2?7:5
+  singer.lead={age:-1,origin:0,face:-1,spent:false}
+  if(players.length===2){
+   singer.lead.spent=[false,false];singer.lead.target=0
+   singer.duet={hits:[null,null],done:false}
+  }
  }
  return state
 }
@@ -85,14 +90,24 @@ function connect(s,p,m,a,emit){
  let end=a.kind==='rise'||a.kind==='heavy'
  if(a.kind==='sweep'){p.chain=30;p.comboFace=a.face}
  if(end&&p.level&&a.targets.length===1)p.skill=true
- p.stop=m.stop=end?7:4
+ p.stop=end?7:4
+ m.stop=Math.max(m.stop,p.stop)
  m.stun=18;m.flash=10;m.knock=a.face*(p.choice?18:8)/18
  m.hp=Math.max(0,m.hp-(a.kind==='heavy'?2:1))
  emit(p,end?'slam':'hit',{mob:m.id,x:m.x-a.face*19,y:floor-27,face:a.face})
+ const interrupt=m.hp&&end&&m.lead&&m.lead.age>=0&&m.lead.age<72
+ if(m.duet){
+  const {hits}=m.duet,partner=3-p.slot,last=hits[partner-1]
+  if(!m.duet.done&&end&&(!m.hp||interrupt)&&last!==null&&s.tick-last<=90){
+   m.duet.done=true
+   emit(p,'duet',{mob:m.id,x:m.x,y:floor-28,partner})
+  }
+  hits[p.slot-1]=s.tick
+ }
  if(!m.hp){
   if(m.lead)m.lead=null
   s.score++;m.fade=17;emit(p,'paper',{mob:m.id})
- }else if(end&&m.lead&&m.lead.age>=0&&m.lead.age<72){
+ }else if(interrupt){
   m.lead.age=-2
   emit(p,'interrupt',{mob:m.id,x:m.x,y:floor-93})
  }
@@ -122,14 +137,21 @@ function move(p,input,emit){
 }
 // The leader's clock runs even while ordinary hit-stop freezes the body.
 // -1 patrol, 0..71 warning, 72..107 moving front, 108..227 recovery.
-function leadClock(m,p){
+function leadClock(m,players){
  const l=m.lead
  if(l.age===-2)l.age=108 // interruption tick itself is not recovery time
  else if(l.age>=0&&++l.age===228)l.age=-1
- const dx=p.x-m.x
- if(l.age===-1&&!m.stop&&!m.stun&&Math.abs(dx)<=136){
-  l.age=0;l.origin=m.x;l.face=m.dir=Math.sign(dx)||m.dir;l.spent=false
+ if(l.age!==-1||m.stop||m.stun)return
+ // Players are in seat order; ties keep the first live seat.
+ let target=null,distance=Infinity
+ for(const p of players){
+  const d=Math.abs(p.x-m.x)
+  if(p.hp&&d<=136&&d<distance){target=p;distance=d}
  }
+ if(!target)return
+ l.age=0;l.origin=m.x;l.face=m.dir=Math.sign(target.x-m.x)||m.dir
+ if(m.duet){l.target=target.slot;l.spent.fill(false)}
+ else l.spent=false
 }
 function hurt(s,p,m,push,emit){
  cancel(p);emit(p,'hurt',{mob:m.id});p.safe=120;p.push=push*380
@@ -146,11 +168,15 @@ function wave(m){
 }
 function strike(s,m,emit){
  const l=m.lead,w=wave(m)
- if(!w||l.spent)return
- const p=s.players[0],d=(p.x-l.origin)*l.face
- if(!p.safe&&floor-p.y<24&&d>=w.end-5&&d<=w.end){
-  l.spent=true
-  hurt(s,p,m,l.face,emit)
+ if(!w)return
+ for(const p of s.players){
+  if(!p.hp||p.safe||(m.duet?l.spent[p.slot-1]:l.spent))continue
+  const d=(p.x-l.origin)*l.face
+  if(floor-p.y<24&&d>=w.end-5&&d<=w.end){
+   if(m.duet)l.spent[p.slot-1]=true
+   else l.spent=true
+   hurt(s,p,m,l.face,emit)
+  }
  }
 }
 // Return this tick's events only. Consumers own playback, camera and particles.
@@ -167,23 +193,27 @@ function step(s,inputs=[]){
  }
  for(const p of s.players)if(p.hp)move(p,inputs[p.slot-1]||{},emit)
  for(let m of s.mobs){
-  if(m.lead)leadClock(m,s.players[0])
+  if(m.lead)leadClock(m,s.players)
   if(m.stop){
    m.stop--
-   if(m.lead)strike(s,m,emit)
-   if(s.mode==='lose')return events
-   continue
+   // Freeze the body, not an independently arriving partner's hit.
+   if(!m.hp||s.players.length===1){
+    if(m.lead)strike(s,m,emit)
+    if(s.mode==='lose')return events
+    continue
+   }
+  }else{
+   if(!m.hp){if(m.fade)m.fade--;continue}
+   if(m.lead&&m.lead.age>=0){
+    if(m.stun)m.stun--
+   }else if(m.stun){m.x=clamp(m.x+m.knock,m.a,m.b);m.stun--}
+   else m.x=clamp(m.x+m.dir*.5,m.a,m.b)
+   if(!m.lead||m.lead.age<0){
+    if(m.x<=m.a)m.dir=1
+    if(m.x>=m.b)m.dir=-1
+   }
+   if(m.flash)m.flash--
   }
-  if(!m.hp){if(m.fade)m.fade--;continue}
-  if(m.lead&&m.lead.age>=0){
-   if(m.stun)m.stun--
-  }else if(m.stun){m.x=clamp(m.x+m.knock,m.a,m.b);m.stun--}
-  else m.x=clamp(m.x+m.dir*.5,m.a,m.b)
-  if(!m.lead||m.lead.age<0){
-   if(m.x<=m.a)m.dir=1
-   if(m.x>=m.b)m.dir=-1
-  }
-  if(m.flash)m.flash--
   // Stable P1/P2 order. Both attacks precede contact, even on the kill tick.
   for(const p of s.players){
    if(!m.hp)break

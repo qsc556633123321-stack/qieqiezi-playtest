@@ -331,6 +331,7 @@ function hero(x,y,scale=1,a=p){
  function drawArc(){
   if(live){
    at(0,0,()=>{
+    if(coop&&a.slot&&a.slot!==coop.slot)c.globalAlpha*=.45
     const d={
      sweep:'M8 -44 Q80 -62 100 -24 Q74 -45 14 -39 Q72 -42 94 -14 Q64 -36 8 -44Z',
      rise:'M6 -6 Q76 1 100 -80 L97 -52 Q80 -5 37 -2 L59 -10 Q31 -3 6 -6Z',
@@ -343,7 +344,7 @@ function hero(x,y,scale=1,a=p){
   }
  }
  at(x,y,()=>{
-  if(a.safe&&Math.floor(a.safe/8)%2)c.globalAlpha=.48
+  if(a.safe&&Math.floor(a.safe/8)%2)c.globalAlpha*=.48
   if(choice&&bellSheet.ready){
    drawArc()
    const f=bellPose(a)
@@ -564,14 +565,14 @@ function soundBox(b,i){
   }
  })
 }
-function mission(){
+function mission(focus=p){
  const [left,right]=world.lights
- if(!left&&!right&&p.x<470)return '跳上两只音箱试音，清除杂音后登台'
+ if(!left&&!right&&focus.x<470)return '跳上两只音箱试音，清除杂音后登台'
  if(!left||!right){
   const target=!left&&!right?'左右音箱':left?'右音箱':'左音箱'
-  return '还需跳上'+target+'试音'+(p.x>=2480&&score<4?' · 剩 '+(4-score)+' 团杂音':'')
+  return '还需跳上'+target+'试音'+(focus.x>=2480&&score<4?' · 剩 '+(4-score)+' 团杂音':'')
  }
- return score===4?'试音就绪，向右登台！':'已开幕 · 还剩 '+(4-score)+' 团杂音'+(p.x>=2480?'，回头找找！':'')
+ return score===4?'试音就绪，向右登台！':'已开幕 · 还剩 '+(4-score)+' 团杂音'+(focus.x>=2480?'，回头找找！':'')
 }
 function skillBadge(){
  const active=p.choice?p.holding&&p.chargeLimit<48:p.act?.kind==='sweep'&&p.act.range>94
@@ -613,9 +614,62 @@ function results(win,check){
  label(next?'回车 下一章':'R 重玩本章',546,304,22)
  label(next?'R 重玩本章｜Esc 选角':'Esc 选角',546,354,19)
 }
+// Co-op renders from room snapshots only. The side strips leave both stage lamps clear.
+function teamHud(team){
+ const mate=world.players[2-coop.slot]
+ const tint=mate.slot===1?'#acf1e1':'#ffcd75'
+ rect(22,442,209,36,ink,18,2,paper)
+ rect(25,445,92,30,tint,15)
+ label('P'+mate.slot+' 队友',71,460,17)
+ if(!mate.hp)label('已倒地',171,460,17,paper)
+ else for(let i=0;i<3;i++)at(139+i*29,460,()=>{
+  path('M0 10 C-18 -1 -7 -15 0 -6 C7 -15 18 -1 0 10Z',i<mate.hp?tint:null,1.5,paper)
+ })
+ rect(729,442,209,36,ink,18,2,paper)
+ rect(732,445,61,30,'#e5d8fc',15)
+ label('第'+team.chapter+'章',762,460,16)
+ label('队伍 Lv.'+team.level+'  '+team.xp+' 经验',863,460,15,paper)
+}
+function teamResults(win,team){
+ const next=win&&team.chapter===1,earned=win&&team.firstClear
+ label(win?(next?'全队首章完成！':'全队试音完成！'):'全队倒地',546,176,29)
+ rect(388,201,311,35,earned?gold:'#e9def4',17,1.6)
+ label((earned?'首通 +100 经验｜':'')+'队伍等级 '+team.level+(team.level===3?' · 已满级':''),543,219,earned?17:20)
+ label('两人选择一致后继续',546,256,18)
+ rect(406,280,280,48,green,24,3)
+ label(next?'回车 下一章｜R 重玩':'R 重玩本章',546,304,22)
+ label('Esc 离开并关闭房间',546,354,18)
+}
+function duetBurst(f){
+ const u=clamp(1-f.life/48,0,1),ease=1-(1-u)**3
+ at(f.x,f.y,()=>{
+  c.globalAlpha*=Math.min(1,(1-u)*2.6)
+  for(const side of [-1,1]){
+   const tint=side<0?'#76efdc':gold
+   at(side*(1-ease)*64,-(1-ease)*28,()=>{
+    path('M8 -3 Q73 -56 128 -9 Q82 -72 8 -3Z',tint,2,paper)
+    path('M32 -31 Q78 -69 114 -39',null,3,tint)
+    star(56,-44,9,tint)
+   },0,side,1)
+  }
+  const y=-186-19*u
+  rect(-54,y-17,108,34,ink,17,2,paper)
+  star(-38,y,8,'#76efdc');star(38,y,8,gold)
+  label('合拍！',3,y,20,paper)
+ })
+}
+function contactFx(f){
+ for(let i of [-1,0,1]){
+  let n=(f.dust?10:22)-f.life
+  if(f.dust){if(i)rect(f.x+i*(24+n)-5,f.y-5,10,2,ink)}
+  else {if(i===0&&n<10)star(f.x,f.y,19-n,paper);at(f.x+n*f.face+i*n*1.5,f.y-n*3+n*n*.09+i*6,()=>rect(-4,-5,8,10,i?pink:gold,0,1.5),i+n*.25)}
+ }
+}
 function draw(){
  victoryStart=mode==='win'?(victoryStart??performance.now()):null
  let menu=mode==='menu'
+ const team=!menu&&coop?.state
+ const focus=team&&!p.hp?world.players[2-coop.slot]:p
  const check=world.lights
  room(menu?1920:cam,menu||(check?mode==='win':score===4))
  if(check)soundcheck()
@@ -642,6 +696,12 @@ function draw(){
  }else{
   at(-cam,0,()=>{
    boxes.forEach((b,i)=>{speaker(...b);if(check)soundBox(b,i)})
+   if(team&&mode==='play')for(const f of fx){
+    if(f.duet)duetBurst(f)
+    else if(!f.cut&&f.slot&&f.slot!==coop.slot){
+     c.save();c.globalAlpha*=.42;contactFx(f);c.restore()
+    }
+   }
    if(mobs[3].lead)leadStage(mobs[3])
    mobs.filter(m=>m.hp||m.fade).forEach(monster)
    if(coop)coop.duo();else{oval(p.x,p.y,24,4,'#49395744');hero(p.x,p.y)}
@@ -649,16 +709,12 @@ function draw(){
     const y=f.y-24-(64-f.life)*.23
     rect(f.x-45,y-16,90,32,gold,16,2)
     label('打断！',f.x+3,y,19)
-   }else for(let i of [-1,0,1]){
-    let n=(f.dust?10:22)-f.life
-    if(f.dust){if(i)rect(f.x+i*(24+n)-5,f.y-5,10,2,ink)}
-    else {if(i===0&&n<10)star(f.x,f.y,19-n,paper);at(f.x+n*f.face+i*n*1.5,f.y-n*3+n*n*.09+i*6,()=>rect(-4,-5,8,10,i?pink:gold,0,1.5),i+n*.25)}
-   }
+   }else if(!f.duet&&(!team||!f.slot||f.slot===coop.slot))contactFx(f)
   })
-  let hint=score===4?'舞台亮了，向右登台！':p.x>=2480?'还剩 '+(4-score)+' 团杂音，回头找找！':p.x<470?'空格跳过音箱':p.holding?(p.charge>=QQZRules.limit(p)?'蓄满！松开 J 重敲':'按住 J 蓄力'):p.chain?'再按 J 追击！':choice?'点按 J 敲击 · 按住蓄满松开':'按 J 横扫 · 命中再按 J 追击'
+  let hint=score===4?'舞台亮了，向右登台！':focus.x>=2480?'还剩 '+(4-score)+' 团杂音，回头找找！':focus.x<470?'空格跳过音箱':focus.holding?(focus.charge>=QQZRules.limit(focus)?'蓄满！松开 J 重敲':'按住 J 蓄力'):focus.chain?'再按 J 追击！':focus.choice?'点按 J 敲击 · 按住蓄满松开':'按 J 横扫 · 命中再按 J 追击'
   const lead=mobs[3].lead
-  const alert=lead&&Math.abs(mobs[3].x-p.x)<=260
-  if(hint&&mode==='play')strip(alert?'地面亮起时跳过声波，或用上挑、重敲打断':check?mission():hint,94,check?416:310)
+  const alert=lead&&Math.abs(mobs[3].x-focus.x)<=260
+  if(hint&&mode==='play')strip(alert?'地面亮起时跳过声波，或用上挑、重敲打断':check?mission(focus):hint,94,check?416:310)
   if(mode!=='play'){
    rect(0,0,960,540,'#35244259')
    rect(236,145,506,264,'#35244255',10)
@@ -668,14 +724,18 @@ function draw(){
    let win=mode==='win'
    hero(303,win?305:325,1.55,{dir:1,win,ground:!win,safe:win?0:112,v:0})
    if(win)for(let i=0;i<3;i++)star(259+i*48,200+i%2*123,12)
-   if(chapterGame())results(win,check)
+   if(team)teamResults(win,team)
+   else if(chapterGame())results(win,check)
    else{
     label(win?'开播啦！':'没电啦，再试一次！',551,232,33)
    rect(436,277,230,52,green,26,3);label('▶  按 R 再来一次',551,303,22);label('Esc 返回选角',551,359,18)
    }
   }
  }
- if(chapterGame()){
+ if(team){
+  teamHud(team)
+  if(mode==='play')skillBadge()
+ }else if(chapterGame()){
   if(!menu&&mode==='play')skillBadge()
   if(volatile){
    rect(10,444,227,32,ink,16)
@@ -683,7 +743,8 @@ function draw(){
   }
  }
  stripSound(menu)
- rect(22,16,192,44,paper,22,2);label('体力',62,38,21)
+ rect(22,16,192,44,team?(coop.slot===1?'#acf1e1':'#ffcd75'):paper,22,2)
+ label(team?'P'+coop.slot+' 你':'体力',62,38,team?18:21)
  for(let i=0;i<3;i++)at(106+i*34,38,()=>path('M-11 10 Q-16 -11 12 -11 Q15 14 -11 10 L3 -3',p.hp>i?green:paper,2.5))
  rect(766,16,172,44,paper,22,2);label('已清除  '+score+' / 4',852,38,21)
  strip('A/D 或 ←/→ 移动　　空格 跳跃　　J 攻击',460,475)
