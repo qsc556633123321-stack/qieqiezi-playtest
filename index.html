@@ -185,6 +185,7 @@ function step(){
  fx=fx.filter(f=>--f.life)
  for(const event of events){
   const {type,x,y,face}=event
+  if(type==='interrupt'){fx.push({x,y,life:64,cut:true});continue}
   if(type==='land'){fx.push({x,y,life:10,dust:true});continue}
   if(type==='hit'||type==='slam')fx.push({x,y,face,life:22})
   sound.play(type)
@@ -310,7 +311,7 @@ function noisePose(m){
  return m.flash?4:m.stun?5:Math.floor(t/10)%4
 }
 function dots(m){
- for(let i=0;i<m.hp;i++)oval(i*10-5,-57,3.6,3.6,pink,1.7)
+ for(let i=0;i<m.hp;i++)oval(i*10-(m.lead?(m.hp-1)*5:5),-57,3.6,3.6,pink,1.7)
 }
 
 function hero(x,y,scale=1,a=p){
@@ -330,9 +331,14 @@ function hero(x,y,scale=1,a=p){
  function drawArc(){
   if(live){
    at(0,0,()=>{
-    let d=choice?'M10 -93 Q97 -89 100 -17 L94 -7 Q84 -74 10 -93':up?'M9 -5 Q96 0 100 -64 L91 -52 Q71 -13 9 -5':'M7 -43 Q94 -57 100 -22 L91 -14 Q84 -40 7 -43'
-    path(d,choice?gold:b.kind==='sweep'&&b.range>94?'#46f3dd':'#66dfcc',2,paper)
-    if(b.kind==='sweep'&&b.range>94)star(96,-25,9,gold)
+    const d={
+     sweep:'M8 -44 Q80 -62 100 -24 Q74 -45 14 -39 Q72 -42 94 -14 Q64 -36 8 -44Z',
+     rise:'M6 -6 Q76 1 100 -80 L97 -52 Q80 -5 37 -2 L59 -10 Q31 -3 6 -6Z',
+     tap:'M45 -74 Q90 -74 100 -12 L88 -25 L89 -17 Q84 -56 45 -74Z',
+     heavy:'M-3 -94 Q94 -106 100 -7 L86 -20 L83 -10 Q72 -74 9 -85 L37 -85Z'
+    }[b.kind]
+    path(d,choice?gold:b.kind==='sweep'&&b.range>94?'#46f3dd':'#7ae8e2',1.8,paper)
+    if(b.kind==='heavy')path('M22 -101 Q79 -92 96 -52',null,3,'#f49b5b')
    },0,reach/100,1)
   }
  }
@@ -388,6 +394,36 @@ function hero(x,y,scale=1,a=p){
   },angle)
   chargeBar()
  },0,scale*dir,scale)
+}
+// Draw the telegraph underneath the combatants. The only live edge is Rules.wave().
+function leadStage(m){
+ const l=m.lead,warning=l.age>=0&&l.age<72,w=QQZRules.wave(m)
+ if(warning){
+  at(l.origin,432,()=>{
+   rect(0,-7,180,15,'#4d2348',4,1.5)
+   for(let j=0;j<10;j++)at(4+j*17,0,()=>path('M0 -5 L7 0 L0 5 H7 L14 0 L7 -5Z',j<Math.ceil((l.age+1)*10/72)?'#ff795d':'#ffe19c',0))
+   rect(0,5,180*(l.age+1)/72,3,paper)
+   path('M166 -14 L180 -24 L166 -34 V-28 H145 V-20 H166Z',gold,2)
+  },0,l.face,1)
+ }else if(w){
+  at(w.x,432,()=>{
+   path('M-5 0 V-18 Q-5 -24 0 -24 V0Z',paper,1.6,'#9a285f')
+   path('M-6 -2 Q-19 -12 -6 -24 M-13 -5 Q-22 -12 -13 -21',null,3,'#fc6b72')
+   rect(-5,1,5,5,gold)
+  },0,w.face,1)
+ }
+ if(l.age===-1||warning||w){
+  at(m.x,406,()=>{
+   for(const sign of [-1,1])at(0,0,()=>{
+    path('M31 -17 Q46 0 31 17 M38 -21 Q56 0 38 21',null,5,ink)
+    path('M31 -17 Q46 0 31 17 M38 -21 Q56 0 38 21',null,2.4,warning?pink:gold)
+   },0,sign,1)
+   const n=warning?Math.floor(l.age/12):0
+   path('M-16 -43 L-20 -60 L-8 -53 L0 -66 L8 -53 L20 -60 L16 -43Z',warning?pink:gold,2)
+   star(0,-53,6+n*.45,paper)
+   at(0,0,()=>path('M27 -51 H40 V-56 L51 -47 L40 -38 V-43 H27Z',warning?pink:gold,2),0,l.age<0?m.dir:l.face,1)
+  })
+ }
 }
 function monster(m){
  oval(m.x,430,29,5,'#59457438')
@@ -606,16 +642,23 @@ function draw(){
  }else{
   at(-cam,0,()=>{
    boxes.forEach((b,i)=>{speaker(...b);if(check)soundBox(b,i)})
+   if(mobs[3].lead)leadStage(mobs[3])
    mobs.filter(m=>m.hp||m.fade).forEach(monster)
    if(coop)coop.duo();else{oval(p.x,p.y,24,4,'#49395744');hero(p.x,p.y)}
-   for(let f of fx)for(let i of [-1,0,1]){
+   for(const f of fx)if(f.cut){
+    const y=f.y-24-(64-f.life)*.23
+    rect(f.x-45,y-16,90,32,gold,16,2)
+    label('打断！',f.x+3,y,19)
+   }else for(let i of [-1,0,1]){
     let n=(f.dust?10:22)-f.life
     if(f.dust){if(i)rect(f.x+i*(24+n)-5,f.y-5,10,2,ink)}
     else {if(i===0&&n<10)star(f.x,f.y,19-n,paper);at(f.x+n*f.face+i*n*1.5,f.y-n*3+n*n*.09+i*6,()=>rect(-4,-5,8,10,i?pink:gold,0,1.5),i+n*.25)}
    }
   })
   let hint=score===4?'舞台亮了，向右登台！':p.x>=2480?'还剩 '+(4-score)+' 团杂音，回头找找！':p.x<470?'空格跳过音箱':p.holding?(p.charge>=QQZRules.limit(p)?'蓄满！松开 J 重敲':'按住 J 蓄力'):p.chain?'再按 J 追击！':choice?'点按 J 敲击 · 按住蓄满松开':'按 J 横扫 · 命中再按 J 追击'
-  if(hint&&mode==='play')strip(check?mission():hint,94,check?416:310)
+  const lead=mobs[3].lead
+  const alert=lead&&Math.abs(mobs[3].x-p.x)<=260
+  if(hint&&mode==='play')strip(alert?'地面亮起时跳过声波，或用上挑、重敲打断':check?mission():hint,94,check?416:310)
   if(mode!=='play'){
    rect(0,0,960,540,'#35244259')
    rect(236,145,506,264,'#35244255',10)

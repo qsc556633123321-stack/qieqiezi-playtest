@@ -16,7 +16,11 @@ function create(choices=[0],chapter=1,level=1){
   id,a,b,x:(a+b)/2,dir:-1,hp:players.length+1,flash:0,stun:0,stop:0,fade:0
  }))
  const state={tick:0,mode:'play',score:0,players,mobs}
- if(chapter===2&&players.length===1)state.lights=[0,0]
+ if(chapter===2&&players.length===1){
+  state.lights=[0,0]
+  mobs[3].hp=5
+  mobs[3].lead={age:-1,origin:0,face:-1,spent:false}
+ }
  return state
 }
 const limit=p=>p.chargeLimit??48
@@ -85,7 +89,13 @@ function connect(s,p,m,a,emit){
  m.stun=18;m.flash=10;m.knock=a.face*(p.choice?18:8)/18
  m.hp=Math.max(0,m.hp-(a.kind==='heavy'?2:1))
  emit(p,end?'slam':'hit',{mob:m.id,x:m.x-a.face*19,y:floor-27,face:a.face})
- if(!m.hp){s.score++;m.fade=17;emit(p,'paper',{mob:m.id})}
+ if(!m.hp){
+  if(m.lead)m.lead=null
+  s.score++;m.fade=17;emit(p,'paper',{mob:m.id})
+ }else if(end&&m.lead&&m.lead.age>=0&&m.lead.age<72){
+  m.lead.age=-2
+  emit(p,'interrupt',{mob:m.id,x:m.x,y:floor-93})
+ }
 }
 
 // dx: -1/0/1, jump: press edge, edges: ordered J down (1) / up (0).
@@ -110,6 +120,39 @@ function move(p,input,emit){
   p.y=surface;p.v=0;p.ground=true
  }else p.ground=false
 }
+// The leader's clock runs even while ordinary hit-stop freezes the body.
+// -1 patrol, 0..71 warning, 72..107 moving front, 108..227 recovery.
+function leadClock(m,p){
+ const l=m.lead
+ if(l.age===-2)l.age=108 // interruption tick itself is not recovery time
+ else if(l.age>=0&&++l.age===228)l.age=-1
+ const dx=p.x-m.x
+ if(l.age===-1&&!m.stop&&!m.stun&&Math.abs(dx)<=136){
+  l.age=0;l.origin=m.x;l.face=m.dir=Math.sign(dx)||m.dir;l.spent=false
+ }
+}
+function hurt(s,p,m,push,emit){
+ cancel(p);emit(p,'hurt',{mob:m.id});p.safe=120;p.push=push*380
+ if(!--p.hp&&s.players.every(player=>!player.hp)){
+  s.mode='lose'
+  for(const enemy of s.mobs)if(enemy.lead)enemy.lead.age=-1
+ }
+}
+function wave(m){
+ const l=m.lead
+ if(!l||l.age<72||l.age>=108)return null
+ const end=(l.age-71)*5
+ return {x:l.origin+end*l.face,end,face:l.face}
+}
+function strike(s,m,emit){
+ const l=m.lead,w=wave(m)
+ if(!w||l.spent)return
+ const p=s.players[0],d=(p.x-l.origin)*l.face
+ if(!p.safe&&floor-p.y<24&&d>=w.end-5&&d<=w.end){
+  l.spent=true
+  hurt(s,p,m,l.face,emit)
+ }
+}
 // Return this tick's events only. Consumers own playback, camera and particles.
 function step(s,inputs=[]){
  const events=[]
@@ -124,12 +167,22 @@ function step(s,inputs=[]){
  }
  for(const p of s.players)if(p.hp)move(p,inputs[p.slot-1]||{},emit)
  for(let m of s.mobs){
-  if(m.stop){m.stop--;continue}
+  if(m.lead)leadClock(m,s.players[0])
+  if(m.stop){
+   m.stop--
+   if(m.lead)strike(s,m,emit)
+   if(s.mode==='lose')return events
+   continue
+  }
   if(!m.hp){if(m.fade)m.fade--;continue}
-  if(m.stun){m.x=clamp(m.x+m.knock,m.a,m.b);m.stun--}
+  if(m.lead&&m.lead.age>=0){
+   if(m.stun)m.stun--
+  }else if(m.stun){m.x=clamp(m.x+m.knock,m.a,m.b);m.stun--}
   else m.x=clamp(m.x+m.dir*.5,m.a,m.b)
-  if(m.x<=m.a)m.dir=1
-  if(m.x>=m.b)m.dir=-1
+  if(!m.lead||m.lead.age<0){
+   if(m.x<=m.a)m.dir=1
+   if(m.x>=m.b)m.dir=-1
+  }
   if(m.flash)m.flash--
   // Stable P1/P2 order. Both attacks precede contact, even on the kill tick.
   for(const p of s.players){
@@ -139,12 +192,14 @@ function step(s,inputs=[]){
     connect(s,p,m,a,emit)
    }
   }
+  if(m.lead)strike(s,m,emit)
+  if(s.mode==='lose')return events
   if(!m.hp||m.stun)continue
   for(const p of s.players){
    const d=m.x-p.x
    if(p.hp&&!p.safe&&Math.abs(d)<42&&p.y>floor-38){
-    cancel(p);emit(p,'hurt',{mob:m.id});p.safe=120;p.push=d>=0?-380:380
-    if(!--p.hp&&s.players.every(player=>!player.hp)){s.mode='lose';return events}
+    hurt(s,p,m,d>=0?-1:1,emit)
+    if(s.mode==='lose')return events
    }
   }
  }
@@ -154,6 +209,6 @@ function step(s,inputs=[]){
  }
  return events
 }
-return {HZ,boxes,moves,clamp,limit,create,release,step}
+return {HZ,boxes,moves,clamp,limit,create,release,step,wave}
 })()
 if(typeof module!=='undefined'&&module.exports)module.exports=QQZRules
