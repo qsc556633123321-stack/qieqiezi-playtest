@@ -6,20 +6,20 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v))
 function create(choices=[0],chapter=1,level=1){
  if(!Array.isArray(choices)||choices.length<1||choices.length>2||choices.some(x=>x!==0&&x!==1))throw new RangeError('Invalid character slots')
  const players=choices.map((choice,i)=>({
-  slot:i+1,choice,x:100,y:floor,v:0,dir:1,hp:3,safe:0,act:null,chain:0,charge:0,stop:0,push:0,land:0,ground:true,walk:0,
+  slot:i+1,choice,x:100,y:floor,v:0,dir:1,hp:90,maxHp:90,mp:60,maxMp:60,mpDelay:0,mpTicks:0,cdK:0,cdL:0,shield:0,castId:0,safe:0,act:null,chain:0,charge:0,stop:0,push:0,land:0,ground:true,walk:0,
   holding:false,buffer:false,comboFace:1,aim:1
  }))
  if(level===2||level===3){
   for(const p of players)Object.assign(p,{level,skill:false,chargeLimit:48})
  }
  const mobs=[[620,840],[1040,1280],[1680,1870],[2110,2450]].map(([a,b],id)=>({
-  id,a,b,x:(a+b)/2,dir:-1,hp:players.length+1,flash:0,stun:0,stop:0,fade:0
+  id,a,b,x:(a+b)/2,dir:-1,hp:30*(players.length+1),maxHp:30*(players.length+1),flash:0,stun:0,stop:0,fade:0
  }))
  const state={tick:0,mode:'play',score:0,players,mobs}
  if(chapter===2){
   state.lights=[0,0]
   const singer=mobs[3]
-  singer.hp=players.length===2?7:5
+  singer.hp=singer.maxHp=players.length===2?210:150
   singer.lead={age:-1,origin:0,face:-1,spent:false}
   if(players.length===2){
    singer.lead.spent=[false,false];singer.lead.target=0
@@ -36,6 +36,19 @@ function release(p){
 const moves={
  sweep:[6,10,18,110], rise:[8,12,22,128], tap:[12,14,22,118], heavy:[8,14,34,136]
 }
+const skills=[
+ {K:{cost:20,cd:600,pre:12,span:24,end:18},L:{cost:30,cd:960,pre:8,span:20,end:22}},
+ {K:{cost:20,cd:720,pre:18,span:12,end:30},L:{cost:35,cd:1440,pre:12,span:6,end:18}}
+]
+function cast(p,key,emit){
+ const {cost,cd,pre,span,end}=skills[p.choice][key]
+ if((p.level||1)<(key==='K'?2:3)||!p.ground||p.holding||p.act||p['cd'+key]||p.mp<cost)return
+ p.mp-=cost;p.mpDelay=240;p.mpTicks=0;p['cd'+key]=cd
+ p.chain=0;p.buffer=false
+ const castId=++p.castId,face=p.dir
+ p.act={kind:key,castId,age:0,pre,span,end,face,origin:p.x,originY:p.y,targets:[]}
+ emit(p,'cast',{key,castId,x:p.x,y:p.y,face})
+}
 function begin(p,kind,pre=moves[kind][0],face=p.dir){
  const [,span,end,range]=moves[kind]
  p.act={kind,pre,span,end,range,age:0,face,targets:[]}
@@ -49,14 +62,20 @@ function cancel(p){
  if(p.level)p.chargeLimit=48
  p.act=null;p.chain=p.stop=p.charge=0;p.buffer=p.holding=false
 }
-function action(p,edges,emit){
+function action(p,edges,emit,dx){
  let frozen=p.stop>0
  if(frozen)p.stop--
  else if(p.act){
   let a=p.act
   if(++a.age>=a.pre+a.span+a.end)p.act=null
  }
+ if(dx&&!p.act?.castId)p.dir=dx
  for(let press of edges){
+  if(press==='K'||press==='L'){
+   if(!frozen)cast(p,press,emit)
+   continue
+  }
+  if(press!==1&&press!==0)continue
   if(!p.choice){
    if(press&&p.chain)p.buffer=true
    else if(press&&!p.act)begin(p,'sweep')
@@ -82,21 +101,35 @@ function action(p,edges,emit){
  if(p.buffer&&(!p.act||p.act.age>=p.act.pre+p.act.span))begin(p,'rise',8,p.comboFace)
  if(p.chain)p.chain--
  let a=p.act
+ if(a?.castId)return a.kind==='L'&&!p.choice&&a.age>=a.pre&&a.age<a.pre+a.span?5*a.face:0
  if(a&&a.age===a.pre)emit(p,'swish')
  return a&&a.kind==='rise'&&a.age>=8&&a.age<20?a.face:0
 }
+function damage(source,target,power){
+ const amount=Math.min(target.hp,power)
+ target.hp-=amount
+ return {
+  sourceKind:source.slot?'player':'mob',sourceId:source.slot??source.id,
+  targetKind:target.slot?'player':'mob',targetId:target.slot??target.id,
+  amount,remaining:target.hp
+ }
+}
 function connect(s,p,m,a,emit){
  a.targets.push(m.id)
- let end=a.kind==='rise'||a.kind==='heavy'
+ const special=!!a.castId,end=a.kind==='rise'||a.kind==='heavy'
+ const face=special&&p.choice?(Math.sign(m.x-a.origin)||a.face):a.face
  if(a.kind==='sweep'){p.chain=30;p.comboFace=a.face}
  if(end&&p.level&&a.targets.length===1)p.skill=true
- p.stop=end?7:4
- m.stop=Math.max(m.stop,p.stop)
- m.stun=18;m.flash=10;m.knock=a.face*(p.choice?18:8)/18
- m.hp=Math.max(0,m.hp-(a.kind==='heavy'?2:1))
- emit(p,end?'slam':'hit',{mob:m.id,x:m.x-a.face*19,y:floor-27,face:a.face})
- const interrupt=m.hp&&end&&m.lead&&m.lead.age>=0&&m.lead.age<72
- if(m.duet){
+ if(!special){
+  p.stop=end?7:4
+  m.stop=Math.max(m.stop,p.stop)
+  m.stun=18;m.knock=face*(p.choice?18:8)/18
+ }
+ m.flash=10
+ const heavy=special||a.kind==='heavy',hit=damage(p,m,heavy?60:30)
+ emit(p,end?'slam':'hit',{...hit,heavy,mob:m.id,x:m.x-face*19,y:floor-27,face,...(special?{key:a.kind,castId:a.castId}:{})})
+ const interrupt=m.hp&&(end||(p.choice&&a.kind==='K'))&&m.lead&&m.lead.age>=0&&m.lead.age<72
+ if(m.duet&&!special){
   const {hits}=m.duet,partner=3-p.slot,last=hits[partner-1]
   if(!m.duet.done&&end&&(!m.hp||interrupt)&&last!==null&&s.tick-last<=90){
    m.duet.done=true
@@ -113,13 +146,18 @@ function connect(s,p,m,a,emit){
  }
 }
 
-// dx: -1/0/1, jump: press edge, edges: ordered J down (1) / up (0).
+function timers(p){
+ for(const key of ['shield','cdK','cdL'])if(p[key])p[key]--
+ if(!p.hp)return
+ for(const key of ['safe','land'])if(p[key])p[key]--
+ if(p.mpDelay)p.mpDelay--
+ else if(p.mp<p.maxMp&&++p.mpTicks===24){p.mp++;p.mpTicks=0}
+}
 function move(p,input,emit){
- for(let k of ['safe','land'])if(p[k])p[k]--
- const dx=input.dx||0
- if(dx)p.dir=dx
- if(input.jump&&p.ground){p.v=-540;p.ground=false;p.land=0}
- let follow=action(p,input.edges||[],emit),old=p.x
+ const follow=action(p,input.edges||[],emit,input.dx),old=p.x
+ const dx=p.act?.castId?0:input.dx||0
+ if(input.jump&&p.ground&&!p.act?.castId){p.v=-540;p.ground=false;p.land=0}
+ if(p.act?.castId&&p.act.kind==='L'&&!p.choice)p.act.from=old
  p.x=clamp(p.x+follow+(dx*(p.choice&&p.holding?120:200)+p.push)/HZ,24,2856)
  p.push=Math.sign(p.push)*Math.max(0,Math.abs(p.push)-18)
  let surface=floor
@@ -154,8 +192,13 @@ function leadClock(m,players){
  else l.spent=false
 }
 function hurt(s,p,m,push,emit){
- cancel(p);emit(p,'hurt',{mob:m.id});p.safe=120;p.push=push*380
- if(!--p.hp&&s.players.every(player=>!player.hp)){
+ if(p.shield){
+  p.shield=0;p.safe=120
+  emit(p,'block',{mob:m.id,x:p.x,y:p.y-56})
+  return
+ }
+ cancel(p);emit(p,'hurt',{...damage(m,p,30),mob:m.id,x:p.x,y:p.y-56});p.safe=120;p.push=push*380
+ if(!p.hp&&s.players.every(player=>!player.hp)){
   s.mode='lose'
   for(const enemy of s.mobs)if(enemy.lead)enemy.lead.age=-1
  }
@@ -179,6 +222,26 @@ function strike(s,m,emit){
   }
  }
 }
+// Clip the visible and damaging fronts to the first solid box face.
+function front(p,sign=p.act.face){
+ const a=p.act,dash=a.kind==='L',x=dash?p.x:a.origin
+ let edge=x+sign*(dash?36:8.75*clamp(a.age-a.pre+1,0,a.span))
+ for(const [left,w] of boxes){
+  if(sign>0&&x<=left)edge=Math.min(edge,left)
+  if(sign<0&&x>=left+w)edge=Math.max(edge,left+w)
+ }
+ return clamp(edge,0,2880)
+}
+function reaches(p,m,a){
+ if(a.kind==='L'){
+  if(p.choice||p.y<floor-40)return false
+  return (m.x-a.from)*a.face>=0&&(front(p)-m.x)*a.face>=0
+ }
+ if(a.originY<floor-40)return false
+ const sign=p.choice?(Math.sign(m.x-a.origin)||a.face):a.face
+ const distance=(m.x-a.origin)*sign
+ return distance>=(a.age-a.pre)*8.75&&distance<=(front(p,sign)-a.origin)*sign
+}
 // Return this tick's events only. Consumers own playback, camera and particles.
 function step(s,inputs=[]){
  const events=[]
@@ -191,15 +254,24 @@ function step(s,inputs=[]){
   }
   events.push({tick:s.tick,index:events.length,slot:p.slot,type,...data})
  }
+ for(const p of s.players)timers(p)
  for(const p of s.players)if(p.hp)move(p,inputs[p.slot-1]||{},emit)
+ for(const p of s.players){
+  const a=p.act
+  if(!p.hp||!p.choice||a?.kind!=='L'||a.age!==a.pre)continue
+  for(const other of s.players){
+   if(other.hp&&Math.hypot(p.x-other.x,p.y-other.y)<=120)other.shield=240
+  }
+ }
+ const hazards=[]
  for(let m of s.mobs){
   if(m.lead)leadClock(m,s.players)
   if(m.stop){
    m.stop--
    // Freeze the body, not an independently arriving partner's hit.
-   if(!m.hp||s.players.length===1){
-    if(m.lead)strike(s,m,emit)
-    if(s.mode==='lose')return events
+   if(!m.hp)continue
+   if(s.players.length===1&&!s.players[0].act?.castId){
+    if(m.lead)hazards.push(m)
     continue
    }
   }else{
@@ -214,14 +286,19 @@ function step(s,inputs=[]){
    }
    if(m.flash)m.flash--
   }
+  hazards.push(m)
   // Stable P1/P2 order. Both attacks precede contact, even on the kill tick.
   for(const p of s.players){
    if(!m.hp)break
    const d=m.x-p.x,a=p.act
-   if(p.hp&&a&&a.age>=a.pre&&a.age<a.pre+a.span&&!a.targets.includes(m.id)&&d*a.face>=0&&Math.abs(d)<=a.range&&p.y>=floor-40){
+   if(p.hp&&a&&a.age>=a.pre&&a.age<a.pre+a.span&&!a.targets.includes(m.id)&&
+      (a.castId?reaches(p,m,a):d*a.face>=0&&Math.abs(d)<=a.range&&p.y>=floor-40)){
     connect(s,p,m,a,emit)
    }
   }
+ }
+ for(const m of hazards){
+  if(!m.hp)continue
   if(m.lead)strike(s,m,emit)
   if(s.mode==='lose')return events
   if(!m.hp||m.stun)continue
@@ -239,6 +316,6 @@ function step(s,inputs=[]){
  }
  return events
 }
-return {HZ,boxes,moves,clamp,limit,create,release,step,wave}
+return {HZ,boxes,moves,skills,front,clamp,limit,create,release,step,wave}
 })()
 if(typeof module!=='undefined'&&module.exports)module.exports=QQZRules
