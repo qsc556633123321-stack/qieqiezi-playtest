@@ -100,16 +100,56 @@ const sound=(()=>{
 })()
 let coop=null,choice=0,edges=[],preview=0,world
 const chaptersEnabled=true
-function chapterGame(){return chaptersEnabled&&!coop}
+function chapterGame(){return chaptersEnabled&&!coop&&!document.querySelector('meta[http-equiv="Content-Security-Policy"]').content.includes('connect-src')}
+const saveKey='qqz.progress'
+let cleared=0,volatile=false,firstClear=false
+function loadProgress(restore=false){
+ if(volatile)return
+ try{
+  const raw=localStorage.getItem(saveKey)
+  if(raw===null)return
+  if(raw.length>1024||new TextEncoder().encode(raw).length>1024)throw Error()
+  const data=JSON.parse(raw)
+  if(!data||data.version!==1||![0,1].includes(data.choice)||
+     Object.keys(data).length!==3||raw.split(':').length!==4||
+     !Array.isArray(data.cleared)||data.cleared.length>2||
+     !data.cleared.every((n,i)=>n===i+1))throw Error()
+  cleared=Math.max(cleared,data.cleared.length)
+  if(restore)choice=data.choice
+  return data
+ }catch{volatile=true}
+}
+function progress(chapter=0){
+ if(!chapterGame())return false
+ const old=loadProgress()
+ const award=chapter===cleared+1&&chapter<=2
+ if(award)cleared++
+ if(!volatile&&cleared&&(old?.choice!==choice||old.cleared.length!==cleared)){
+  try{
+   localStorage.setItem(saveKey,JSON.stringify({version:1,cleared:[1,2].slice(0,cleared),choice}))
+  }catch{volatile=true}
+ }
+ return award
+}
+// The local co-op script runs after this inline script. Never read a solo key there.
+addEventListener('DOMContentLoaded',()=>{
+ if(chapterGame()){loadProgress(true);reset('menu')}
+})
+
 function reset(state='play',chapter=1){
  sound.clear()
  mode=state;keys.clear();jump=false;edges=[];score=cam=t=0;fx=[]
- world=QQZRules.create([choice],chapterGame()?chapter:1)
+ firstClear=false
+ if(state==='play'&&chapterGame())progress()
+ world=chapterGame()?QQZRules.create([choice],chapter,cleared+1):QQZRules.create([choice])
  p=world.players[0];mobs=world.mobs
 }
 reset('menu')
 onkeydown=e=>{
  let k=e.code
+ if(k==='Digit1'&&mode==='menu'&&chapterGame()&&cleared){
+  e.preventDefault();if(!e.repeat){if(e.isTrusted)sound.unlock();reset();sound.play('select')}return
+ }
  if(!['KeyA','KeyD','ArrowRight','ArrowLeft','Space','Enter','KeyJ','KeyR','Escape','KeyM','ArrowUp','ArrowDown'].includes(k))return
  e.preventDefault()
  if(e.repeat||keys.has(k))return
@@ -118,7 +158,7 @@ onkeydown=e=>{
  if(mode==='menu'){
   if(k==='ArrowUp'||k==='ArrowDown')sound.adjust(k==='ArrowUp'?10:-10)
   if(['ArrowLeft','ArrowRight','KeyA','KeyD'].includes(k)){choice=1-choice;preview=0;sound.play('select')}
-  if(k==='Enter'){reset();sound.play('select')}
+  if(k==='Enter'){reset('play',chapterGame()&&cleared?2:1);sound.play('select')}
  }else if(k==='Escape'){reset('menu');preview=0}
  else if(mode!=='play'&&k==='KeyR')reset('play',world.lights?2:1)
  else if(mode==='win'&&chapterGame()&&!world.lights&&k==='Enter')reset('play',2)
@@ -139,6 +179,7 @@ function step(){
  const dx=Number(keys.has('KeyD')||keys.has('ArrowRight'))-Number(keys.has('KeyA')||keys.has('ArrowLeft'))
  const events=QQZRules.step(world,[{dx,jump,edges}])
  jump=false;edges=[]
+ if(world.mode==='win'&&chapterGame())firstClear=progress(world.lights?2:1)
  t=world.tick;score=world.score;mode=world.mode
  cam=clamp(p.x-384,0,1920)
  fx=fx.filter(f=>--f.life)
@@ -257,7 +298,7 @@ function bellPose(a){
   if(kind==='heavy')return n<0?15:n<5?16:n<span?17:18
   return n<0?12:n<span?13:14
  }
- if(a.holding)return a.charge<16?9:a.charge<48?10:11
+ if(a.holding)return a.charge<16?9:a.charge<QQZRules.limit(a)?10:11
  if(a.safe>103)return a.safe>=114?19:20
  if(!a.ground)return a.v<0?6:7
  if(a.land)return 8
@@ -275,22 +316,23 @@ function dots(m){
 function hero(x,y,scale=1,a=p){
  let b=a.act,dir=b?b.face:a.holding?a.aim:a.dir
  let run=a.ground&&a.walk?Math.sin(a.walk*.26):0
- let wind=a.holding?.52+.48*a.charge/48:b?b.age<b.pre?(b.age+1)/b.pre:0:0
+ let wind=a.holding?.52+.48*a.charge/QQZRules.limit(a):b?b.age<b.pre?(b.age+1)/b.pre:0:0
  let u=b?(b.age-b.pre)/b.span:-1,live=u>=0&&u<1,up=b?.kind==='rise'
  let power=live?1:u>=1?Math.max(0,1-(u-1)*b.span/b.end):0
  let reach=b?b.range-24:0
- const ready=a.charge>=48
+ const ready=a.charge>=QQZRules.limit(a)
  function chargeBar(){
   if(a.holding){
-   rect(-27,-121,54,10,ink,5);rect(-24,-118,a.charge,4,ready?gold:green,2)
-   if(ready)star(35,-116,10,gold)
+   rect(-27,-121,54,10,ink,5);rect(-24,-118,48*a.charge/QQZRules.limit(a),4,ready?gold:green,2)
+   if(ready){star(35,-116,10,gold);if(a.level){rect(-33,-149,66,23,gold,11,2);label('蓄满！',0,-137,15)}}
   }
  }
  function drawArc(){
   if(live){
    at(0,0,()=>{
     let d=choice?'M10 -93 Q97 -89 100 -17 L94 -7 Q84 -74 10 -93':up?'M9 -5 Q96 0 100 -64 L91 -52 Q71 -13 9 -5':'M7 -43 Q94 -57 100 -22 L91 -14 Q84 -40 7 -43'
-    path(d,choice?gold:'#66dfcc',2,paper)
+    path(d,choice?gold:b.kind==='sweep'&&b.range>94?'#46f3dd':'#66dfcc',2,paper)
+    if(b.kind==='sweep'&&b.range>94)star(96,-25,9,gold)
    },0,reach/100,1)
   }
  }
@@ -495,6 +537,46 @@ function mission(){
  }
  return score===4?'试音就绪，向右登台！':'已开幕 · 还剩 '+(4-score)+' 团杂音'+(p.x>=2480?'，回头找找！':'')
 }
+function skillBadge(){
+ const active=p.choice?p.holding&&p.chargeLimit<48:p.act?.kind==='sweep'&&p.act.range>94
+ const lit=p.skill||active
+ const color=p.choice?gold:'#76efdc',name=p.choice?'余振':'回声'
+ const value=p.level>1?(p.choice?(p.level===2?36:30)+' 步':(p.level===2?114:124)+' 距离'):''
+ at(675,38,()=>{
+  rect(-82,-21,164,42,lit?color:ink,21,2,lit?ink:paper)
+  oval(-60,0,15,15,lit?paper:'#6f547d',1.6,lit?ink:paper)
+  const fg=lit?ink:paper
+  if(p.choice){
+   path('M-69 5 Q-66 1 -66 -3 A6 6 0 1 1 -54 -3 Q-54 1 -51 5Z',lit?gold:null,2,fg)
+   oval(-60,8,2,2,fg)
+  }else{
+   path('M-67 3 V-6 L-54 -9 V2 M-67 -3 L-54 -6',null,2,fg)
+   oval(-69,5,3.5,2.8,fg);oval(-57,4,3.5,2.8,fg)
+  }
+  label('Lv.'+(p.level||1)+'  '+(p.level>1?name:'基础'),14,-7,16,fg)
+  label(lit?(active?'生效 ':'就绪 ')+value:p.level>1?(p.choice?'重敲命中点亮':'上挑命中点亮'):'首通解锁技巧',14,10,14,fg)
+  if(lit)star(71,-15,8+2*Math.sin(t/10),gold)
+ })
+}
+function results(win,check){
+ const next=win&&!check
+ const level=cleared+1
+ const age=win?(performance.now()-victoryStart)/1000:1
+ const badge=(firstClear?'首通 +100 经验｜':'')+'等级 '+level+(level===3?' · 已满级':'')
+ if(firstClear&&age<1){
+  for(let i=0;i<9;i++){
+   const a=i*2.4,d=42+age*55
+   star(303+Math.cos(a)*d,246+Math.sin(a)*d,13*(1-age),i%2?purple:gold)
+  }
+ }
+ label(win?(check?'试音完成':'首章完成！'):'没电啦，再试一次！',546,176,29)
+ rect(388,201,311,35,firstClear?gold:'#e9def4',17,1.6)
+ label(badge,543,219,firstClear&&level===3?17:20)
+ label(level>1?(choice?'余振：重敲命中，下次蓄力更快':'回声：上挑命中，下次横扫更远'):'首次登台解锁角色技巧',546,256,18)
+ rect(427,280,238,48,green,24,3)
+ label(next?'回车 下一章':'R 重玩本章',546,304,22)
+ label(next?'R 重玩本章｜Esc 选角':'Esc 选角',546,354,19)
+}
 function draw(){
  victoryStart=mode==='win'?(victoryStart??performance.now()):null
  let menu=mode==='menu'
@@ -506,7 +588,7 @@ function draw(){
    rect(7,9,505,317,'#57466444',9);rect(0,0,505,317,paper,9,3)
    rect(170,-14,123,30,'#f7bc85d9')
    label('开播前，清清场！',263,53,44)
-   label('敲散 4 团杂音，走到最右边的舞台。',252,99,21)
+   label(chapterGame()&&cleared?'等级 '+(cleared+1)+(cleared===2?' · 已满级':'')+'  ｜  '+cleared*100+' 经验  ·  ← → 选角':'敲散 4 团杂音，走到最右边的舞台。',252,99,21)
    for(let i=0;i<2;i++){
     rect(64+i*196,131,181,46,i===choice?purple:'#e7dfef',10,2)
     label((choice===i?'◆ ':'')+(i?'铃锤闹钟':'舞台妖精'),154+i*196,154,23,i===choice?paper:ink)
@@ -514,7 +596,7 @@ function draw(){
    label('‹',36,150,36);label('›',467,150,36)
    label(choice?'控距重敲 · 按住 J 蓄满后松开':'贴身追击 · 命中后快按 J 接挑击',252,208,22)
    rect(51,243,403,51,ink,25);rect(51,239,403,51,green,25,3)
-   label('← → 选角         回车开始  ▶',252,264,22)
+   label(chapterGame()&&cleared?'1 重玩第一章｜回车 继续第二章':'← → 选角         回车开始  ▶',252,264,22)
   },-.018)
   let n=preview%260,k=choice?'heavy':n<109?'sweep':'rise',age=choice?n-103:n<109?n-65:n-109
   let [pre,span,end,range]=moves[k]
@@ -532,7 +614,7 @@ function draw(){
     else {if(i===0&&n<10)star(f.x,f.y,19-n,paper);at(f.x+n*f.face+i*n*1.5,f.y-n*3+n*n*.09+i*6,()=>rect(-4,-5,8,10,i?pink:gold,0,1.5),i+n*.25)}
    }
   })
-  let hint=score===4?'舞台亮了，向右登台！':p.x>=2480?'还剩 '+(4-score)+' 团杂音，回头找找！':p.x<470?'空格跳过音箱':p.holding?(p.charge>=48?'蓄满！松开 J 重敲':'按住 J 蓄力'):p.chain?'再按 J 追击！':choice?'点按 J 敲击 · 按住蓄满松开':'按 J 横扫 · 命中再按 J 追击'
+  let hint=score===4?'舞台亮了，向右登台！':p.x>=2480?'还剩 '+(4-score)+' 团杂音，回头找找！':p.x<470?'空格跳过音箱':p.holding?(p.charge>=QQZRules.limit(p)?'蓄满！松开 J 重敲':'按住 J 蓄力'):p.chain?'再按 J 追击！':choice?'点按 J 敲击 · 按住蓄满松开':'按 J 横扫 · 命中再按 J 追击'
   if(hint&&mode==='play')strip(check?mission():hint,94,check?416:310)
   if(mode!=='play'){
    rect(0,0,960,540,'#35244259')
@@ -543,15 +625,18 @@ function draw(){
    let win=mode==='win'
    hero(303,win?305:325,1.55,{dir:1,win,ground:!win,safe:win?0:112,v:0})
    if(win)for(let i=0;i<3;i++)star(259+i*48,200+i%2*123,12)
-   label(win?(check?'试音完成':chapterGame()?'首章完成！':'开播啦！'):'没电啦，再试一次！',551,232,33)
-   if(chapterGame()){
-    const next=win&&!check
-    rect(432,273,238,52,next?gold:green,26,3)
-    label(next?'回车 下一章':'R 重玩本章',551,299,23)
-    label(next?'R 重玩本章｜Esc 选角':'Esc 选角',551,354,19)
-   }else{
+   if(chapterGame())results(win,check)
+   else{
+    label(win?'开播啦！':'没电啦，再试一次！',551,232,33)
    rect(436,277,230,52,green,26,3);label('▶  按 R 再来一次',551,303,22);label('Esc 返回选角',551,359,18)
    }
+  }
+ }
+ if(chapterGame()){
+  if(!menu&&mode==='play')skillBadge()
+  if(volatile){
+   rect(10,444,227,32,ink,16)
+   label('本次进度仅在当前窗口保留',123,460,16,paper)
   }
  }
  stripSound(menu)

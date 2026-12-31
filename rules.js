@@ -3,12 +3,15 @@
 const QQZRules=(()=>{
 const HZ=120,boxes=[[380,90,56],[1450,110,72]],floor=432
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v))
-function create(choices=[0],chapter=1){
+function create(choices=[0],chapter=1,level=1){
  if(!Array.isArray(choices)||choices.length<1||choices.length>2||choices.some(x=>x!==0&&x!==1))throw new RangeError('Invalid character slots')
  const players=choices.map((choice,i)=>({
   slot:i+1,choice,x:100,y:floor,v:0,dir:1,hp:3,safe:0,act:null,chain:0,charge:0,stop:0,push:0,land:0,ground:true,walk:0,
   holding:false,buffer:false,comboFace:1,aim:1
  }))
+ if(players.length===1&&(level===2||level===3)){
+  Object.assign(players[0],{level,skill:false,chargeLimit:48})
+ }
  const mobs=[[620,840],[1040,1280],[1680,1870],[2110,2450]].map(([a,b],id)=>({
   id,a,b,x:(a+b)/2,dir:-1,hp:players.length+1,flash:0,stun:0,stop:0,fade:0
  }))
@@ -16,7 +19,9 @@ function create(choices=[0],chapter=1){
  if(chapter===2&&players.length===1)state.lights=[0,0]
  return state
 }
+const limit=p=>p.chargeLimit??48
 function release(p){
+ if(p.level)p.chargeLimit=48
  p.holding=p.buffer=false;p.chain=p.charge=0
 }
 const moves={
@@ -25,9 +30,14 @@ const moves={
 function begin(p,kind,pre=moves[kind][0],face=p.dir){
  const [,span,end,range]=moves[kind]
  p.act={kind,pre,span,end,range,age:0,face,targets:[]}
+ if(kind==='sweep'&&p.skill){
+  p.act.range=p.level===2?114:124
+  p.skill=false
+ }
  p.chain=0;p.buffer=false
 }
 function cancel(p){
+ if(p.level)p.chargeLimit=48
  p.act=null;p.chain=p.stop=p.charge=0;p.buffer=p.holding=false
 }
 function action(p,edges,emit){
@@ -42,17 +52,22 @@ function action(p,edges,emit){
    if(press&&p.chain)p.buffer=true
    else if(press&&!p.act)begin(p,'sweep')
   }else if(press&&!p.act&&!p.holding){
+   if(p.level){
+    p.chargeLimit=p.skill?(p.level===2?36:30):48
+    p.skill=false
+   }
    p.holding=true;p.charge=0;p.aim=p.dir
   }else if(!press&&p.holding){
-   if(p.charge>=48)begin(p,'heavy',8,p.aim)
+   if(p.charge>=limit(p))begin(p,'heavy',8,p.aim)
    else begin(p,'tap',Math.max(1,12-p.charge),p.aim)
+   if(p.level)p.chargeLimit=48
    p.holding=false;p.charge=0
   }
  }
  if(p.holding){
   let before=p.charge
-  p.charge=Math.min(48,p.charge+1)
-  if(before<48&&p.charge===48)emit(p,'ready')
+  p.charge=Math.min(limit(p),p.charge+1)
+  if(before<limit(p)&&p.charge===limit(p))emit(p,'ready')
  }
  if(frozen){if(p.chain)p.chain--;return 0}
  if(p.buffer&&(!p.act||p.act.age>=p.act.pre+p.act.span))begin(p,'rise',8,p.comboFace)
@@ -65,6 +80,7 @@ function connect(s,p,m,a,emit){
  a.targets.push(m.id)
  let end=a.kind==='rise'||a.kind==='heavy'
  if(a.kind==='sweep'){p.chain=30;p.comboFace=a.face}
+ if(end&&p.level&&a.targets.length===1)p.skill=true
  p.stop=m.stop=end?7:4
  m.stun=18;m.flash=10;m.knock=a.face*(p.choice?18:8)/18
  m.hp=Math.max(0,m.hp-(a.kind==='heavy'?2:1))
@@ -138,6 +154,6 @@ function step(s,inputs=[]){
  }
  return events
 }
-return {HZ,boxes,moves,clamp,create,release,step}
+return {HZ,boxes,moves,clamp,limit,create,release,step}
 })()
 if(typeof module!=='undefined'&&module.exports)module.exports=QQZRules
