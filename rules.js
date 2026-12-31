@@ -34,13 +34,13 @@ function release(p){
  p.holding=p.buffer=false;p.chain=p.charge=0
 }
 const moves={
- sweep:[6,10,18,94], rise:[8,12,22,112], tap:[12,14,22,118], heavy:[8,14,34,136]
+ sweep:[6,10,18,110], rise:[8,12,22,128], tap:[12,14,22,118], heavy:[8,14,34,136]
 }
 function begin(p,kind,pre=moves[kind][0],face=p.dir){
  const [,span,end,range]=moves[kind]
  p.act={kind,pre,span,end,range,age:0,face,targets:[]}
  if(kind==='sweep'&&p.skill){
-  p.act.range=p.level===2?114:124
+  p.act.range=p.level===2?126:136
   p.skill=false
  }
  p.chain=0;p.buffer=false

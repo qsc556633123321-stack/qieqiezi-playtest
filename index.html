@@ -204,7 +204,9 @@ function path(d,f,w=3,s=ink){
 function rect(x,y,w,h,f,r=0,l=0,s=ink){c.beginPath();c.roundRect(x,y,w,h,r);paint(f,l,s)}
 function oval(x,y,a,b,f,w=0,s=ink){c.beginPath();c.ellipse(x,y,a,b,0,0,7);paint(f,w,s)}
 function at(x,y,fn,angle=0,sx=1,sy=1){c.save();c.translate(x,y);c.rotate(angle);c.scale(sx,sy);fn();c.restore()}
+let seatLabels=null
 function label(str,x,y,size=20,color=ink,align='center'){
+ if(seatLabels&&/^P[12]我?$/.test(str))seatLabels.push({x,y,w:27,h:14})
  c.fillStyle=color;c.textAlign=align;c.font='bold '+size+'px "Microsoft YaHei",sans-serif';c.fillText(str,x,y)
 }
 function star(x,y,r,f=gold){at(x,y,()=>path('M0 -12 Q1 -1 10 0 Q1 2 0 12 Q-2 1 -10 0 Q-1 -2 0 -12',f,0),0,r/12,r/12)}
@@ -338,7 +340,7 @@ function hero(x,y,scale=1,a=p){
      tap:'M45 -74 Q90 -74 100 -12 L88 -25 L89 -17 Q84 -56 45 -74Z',
      heavy:'M-3 -94 Q94 -106 100 -7 L86 -20 L83 -10 Q72 -74 9 -85 L37 -85Z'
     }[b.kind]
-    path(d,choice?gold:b.kind==='sweep'&&b.range>94?'#46f3dd':'#7ae8e2',1.8,paper)
+    path(d,choice?gold:b.kind==='sweep'&&b.range>moves.sweep[3]?'#46f3dd':'#7ae8e2',1.8,paper)
     if(b.kind==='heavy')path('M22 -101 Q79 -92 96 -52',null,3,'#f49b5b')
    },0,reach/100,1)
   }
@@ -384,7 +386,9 @@ function hero(x,y,scale=1,a=p){
 
   let angle=choice?.45-wind*.67+power*(live?.96+.38*u:1.34):.56+wind*(up?1.54:-1.1)+power*(up?(live?1.08-u*1.49:-.42):(live?.85+u*.47:1.07))
   if(a.win)angle=.13
-  let hand=choice?22:17,len=(choice?34:29)+power*(reach-hand-(choice?14:10)-(choice?34:29))
+  // Keep the fallback instrument at its original size. Only the sound arc extends.
+  const toolReach=choice?reach:up?88:70
+  let hand=choice?22:17,len=(choice?34:29)+power*(toolReach-hand-(choice?14:10)-(choice?34:29))
   at(hand,-25-wind*(choice?22:4),()=>{
    rect(-3,-len,6,len+5,choice?gold:'#7fe1da',3,2)
    if(choice){
@@ -575,10 +579,10 @@ function mission(focus=p){
  return score===4?'试音就绪，向右登台！':'已开幕 · 还剩 '+(4-score)+' 团杂音'+(focus.x>=2480?'，回头找找！':'')
 }
 function skillBadge(){
- const active=p.choice?p.holding&&p.chargeLimit<48:p.act?.kind==='sweep'&&p.act.range>94
+ const active=p.choice?p.holding&&p.chargeLimit<48:p.act?.kind==='sweep'&&p.act.range>moves.sweep[3]
  const lit=p.skill||active
  const color=p.choice?gold:'#76efdc',name=p.choice?'余振':'回声'
- const value=p.level>1?(p.choice?(p.level===2?36:30)+' 步':(p.level===2?114:124)+' 距离'):''
+ const value=p.level>1?(p.choice?(p.level===2?36:30)+' 步':(p.level===2?126:136)+' 距离'):''
  at(675,38,()=>{
   rect(-82,-21,164,42,lit?color:ink,21,2,lit?ink:paper)
   oval(-60,0,15,15,lit?paper:'#6f547d',1.6,lit?ink:paper)
@@ -652,11 +656,32 @@ function duetBurst(f){
     star(56,-44,9,tint)
    },0,side,1)
   }
-  const y=-186-19*u
-  rect(-54,y-17,108,34,ink,17,2,paper)
-  star(-38,y,8,'#76efdc');star(38,y,8,gold)
-  label('合拍！',3,y,20,paper)
  })
+}
+// Use the actual interpolated nameplate positions from this frame. Keep a
+// chosen offset for the life of the effect unless a moving label crosses it.
+const noticeOffsets=new WeakMap()
+function notice(f,blocked){
+ const duet=f.duet,w=duet?56:47,h=duet?19:18
+ const base=duet?211:304
+ const fits=(x,y)=>blocked.every(b=>Math.abs(x-b.x)>=w+b.w+5||Math.abs(y-b.y)>=h+b.h+5)
+ const last=noticeOffsets.get(f)
+ for(const [dx,dy] of [last||[0,0],[0,0],[0,-40],[84,0],[-84,0],[84,-40],[-84,-40],[168,0],[-168,0],[252,0],[-252,0]]){
+  const x=clamp(f.x+dx,cam+w+6,cam+954-w),y=base+dy
+  if(!fits(x,y))continue
+  noticeOffsets.set(f,[dx,dy])
+  blocked.push({x,y,w,h})
+  if(duet){
+   c.save();c.globalAlpha*=Math.min(1,f.life*2.6/48)
+   rect(x-54,y-17,108,34,ink,17,2,paper)
+   star(x-38,y,8,'#76efdc');star(x+38,y,8,gold)
+   label('合拍！',x+3,y,20,paper);c.restore()
+  }else{
+   rect(x-45,y-16,90,32,gold,16,2)
+   label('打断！',x+3,y,19)
+  }
+  break
+ }
 }
 function contactFx(f){
  for(let i of [-1,0,1]){
@@ -704,8 +729,19 @@ function draw(){
    }
    if(mobs[3].lead)leadStage(mobs[3])
    mobs.filter(m=>m.hp||m.fade).forEach(monster)
-   if(coop)coop.duo();else{oval(p.x,p.y,24,4,'#49395744');hero(p.x,p.y)}
+   if(coop){
+    const blocked=[]
+    seatLabels=blocked
+    coop.duo()
+    seatLabels=null
+    if(fx.some(f=>f.cut||f.duet)){
+     for(const m of mobs)if(m.hp)blocked.push({x:m.x,y:375,w:36,h:6})
+     for(const f of fx)if(f.duet)notice(f,blocked)
+     for(const f of fx)if(f.cut)notice(f,blocked)
+    }
+   }else{oval(p.x,p.y,24,4,'#49395744');hero(p.x,p.y)}
    for(const f of fx)if(f.cut){
+    if(team)continue
     const y=f.y-24-(64-f.life)*.23
     rect(f.x-45,y-16,90,32,gold,16,2)
     label('打断！',f.x+3,y,19)
