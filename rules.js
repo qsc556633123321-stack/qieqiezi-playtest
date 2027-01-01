@@ -231,6 +231,123 @@ const QQZEquipment=(()=>{
 
 
 ;
+// QQZ011C candidate (not wired). Authority-only reducer; no storage/network/XP writes.
+'use strict';
+const QQZTown=(()=>{
+ const layout=Object.freeze({width:960,height:540,floor:432,spawn:Object.freeze([96,152]),radius:48,admin:280,doors:Object.freeze({c1:480,c2:660,c3:840})});
+ const clone=x=>JSON.parse(JSON.stringify(x)),int=(v,min=0)=>Number.isSafeInteger(v)&&v>=min;
+ const validCleared=c=>Array.isArray(c)&&c.length<=3&&c.every((v,i)=>v===i+1);
+ const chapter=d=>({c1:1,c2:2,c3:3})[d]||0;
+ const unlocked=(cleared,d)=>validCleared(cleared)&&chapter(d)>0&&cleared.length>=chapter(d)-1;
+ const doors=cleared=>Object.entries(layout.doors).map(([id,x])=>({id,x,level:chapter(id),open:unlocked(cleared,id),replay:validCleared(cleared)&&cleared.includes(chapter(id))}));
+ function create({seats=1,cleared=[],scene=seats===1?'menu':'c1',round=scene==='menu'?0:1}={}){
+  if(![1,2].includes(seats)||!validCleared(cleared)||(seats===2&&cleared.length!==0)||!int(round)||!(scene==='menu'&&seats===1||chapter(scene)))throw Error('town init');
+  // Room caller starts with its own fresh growth; never pass browser progress.
+  return {scene,round,sceneSeq:0,epoch:0,quest:cleared.includes(1)?'delivered':'idle',loading:false,serial:0,
+   seats:Array.from({length:seats},()=>({online:true,ready:true,seq:0,arm:null,released:false,vote:null}))};
+ }
+ const freshControls=s=>{for(const p of s.seats){p.seq=0;p.arm=null;p.released=false;p.vote=null;p.ready=false;}};
+ const connected=s=>s.seats.every(p=>p.online);
+ const ready=s=>connected(s)&&!s.loading&&s.seats.every(p=>p.ready);
+ function emit(s,type,data={}){return {type,id:++s.serial,round:s.round,sceneSeq:s.sceneSeq,...data};}
+ function validWorld(s,world){
+  const g=world?.growth;
+  return chapter(s.scene)>0&&g?.map===s.scene&&g.round===s.round&&g.chapter===chapter(s.scene)&&validCleared(g.progress?.cleared)&&
+   g.room===(s.seats.length===2)&&Array.isArray(world.players)&&world.players.length===s.seats.length;
+ }
+ // Only actual R.step output may reach this function. Client commands never include
+ // world, progress, positions, stage results, readiness tokens from another seat.
+ function observe(s,world,events=[]){
+  if(!validWorld(s,world)||s.scene!=='c1'||world.mode!=='win'||!world.growth.progress.cleared.includes(1)||
+   ![0,1,2,3].every(id=>world.growth.records[id]?.first===true)||world.score!==4||
+   !events.some(e=>e.type==='stage')||s.quest==='delivered'||s.quest==='pending')return s;
+  return {...s,quest:'pending'};
+ }
+ function hint(s,world){
+  if(s.quest==='delivered')return '试灯成功！回声后台已开放';
+  if(s.quest==='pending')return '回星灯镇找舞台管理员';
+  if(s.quest!=='accepted')return '';
+  const count=s.scene==='c1'&&validWorld(s,world)?[0,1,2,3].filter(id=>world.growth.records[id]?.first===true).length:0;
+  return count===4?'登台试灯':'开场试灯 '+count+'/4';
+ }
+ const lights=(s,cleared)=>s.quest==='delivered'&&validCleared(cleared)&&cleared.includes(1);
+ function destination(s,ctx,seat,target){
+  if(!validCleared(ctx?.cleared))return false;
+  if(target==='town')return s.scene==='menu'&&s.seats.length===1||
+   validWorld(s,ctx.world)&&String(ctx.cleared)===String(ctx.world.growth.progress.cleared)&&['win','lose'].includes(ctx.world.mode);
+  if(s.scene!=='town'||!Number.isFinite(ctx.positions?.[seat-1]))return false;
+  const x=target==='admin'?layout.admin:layout.doors[target];
+  return Number.isFinite(x)&&Math.abs(ctx.positions[seat-1]-x)<=layout.radius&&
+   (target==='admin'||unlocked(ctx.cleared,target));
+ }
+ function commit(s,d){
+  s.scene=d;s.sceneSeq++;s.epoch++;
+  if(chapter(d))s.round++;
+  s.loading=true;freshControls(s);
+  return emit(s,'switch',{destination:d,resetCheckpoint:true,spawn:d==='town'?layout.spawn.slice(0,s.seats.length):null});
+ }
+ // The integration adapter must apply the returned switch atomically with actual
+ // R.create, preserving existing growth/equipment via prior run. Do NOT use R.retry
+ // for doors. No R.step/respawn/XP/timer in town or while loading. On failure do not
+ // publish this new state. Round only increments when beginning a battle.
+ function envelope(s,seat,p){
+  return int(seat,1)&&seat<=s.seats.length&&p&&p.round===s.round&&p.sceneSeq===s.sceneSeq&&p.epoch===s.epoch&&
+   int(p.seq,1)&&p.seq>s.seats[seat-1].seq&&s.seats[seat-1].online;
+ }
+ function command(old,seat,p,ctx){
+  const reject={state:old,event:null,accepted:false};
+  if(!envelope(old,seat,p)||!connected(old))return reject;
+  if(p.type==='ready'){
+   if(!old.loading)return reject;
+   const s=clone(old);s.seats[seat-1].seq=p.seq;s.seats[seat-1].ready=true;
+   if(s.seats.every(x=>x.ready))s.loading=false;
+   return {state:s,event:null,accepted:true};
+  }
+  if(!ready(old))return reject;
+  const s=clone(old),a=s.seats[seat-1];a.seq=p.seq;let event=null;
+  if(p.type==='input'&&!ctx?.modal)return {state:s,event:null,accepted:true}; // same envelope guards actual controls
+  if(p.type==='release'){if(!a.arm)return reject;a.released=true;}
+  else if(p.type==='arm'){
+   if(ctx?.modal||!destination(s,ctx,seat,p.target))return reject;
+   a.arm=p.target;a.released=false;
+  }else if(p.type==='confirm'){
+   if(ctx?.modal||a.arm!==p.target||!a.released||!destination(s,ctx,seat,p.target))return reject;
+   a.arm=null;a.released=false;
+   if(p.target==='admin'){
+    if(s.quest==='idle'){
+     if(ctx.cleared.includes(1)){s.quest='delivered';event=emit(s,'deliver');}
+     else {s.quest='accepted';event=emit(s,'accept');}
+    }else if(s.quest==='pending'&&ctx.cleared.includes(1)){s.quest='delivered';event=emit(s,'deliver');}
+   }else{
+    a.vote=p.target;
+    if(s.seats.every(x=>x.vote===p.target))event=commit(s,p.target);
+   }
+  }else if(p.type==='cancel'){a.vote=null;a.arm=null;a.released=false;}
+  else return reject;
+  return {state:s,event,accepted:true};
+ }
+ // Authenticated connection lifecycle, never dispatched from a client-supplied seat.
+ // Preserve scene, quest, serial and round on either side of commit; reset votes,
+ // stale inputs and readiness, require fresh envelopes on reconnect.
+ function connection(old,seat,online){
+  if(!int(seat,1)||seat>old.seats.length||typeof online!=='boolean'||old.seats.length!==2||old.seats[seat-1].online===online)return old;
+  const s=clone(old);s.seats[seat-1].online=online;s.epoch++;s.loading=true;freshControls(s);return s;
+ }
+ // Bridge existing direct Enter/R routes after the original authority accepted
+ // them and constructed the actual next world. Existing checkpoint retry stays
+ // original; no extra switch or reward from this reducer.
+ function adopt(old,world){
+  const g=world?.growth;
+  if(!g||!chapter(g.map)||g.round!==old.round+1||g.chapter!==chapter(g.map)||
+   !validCleared(g.progress?.cleared)||g.room!==(old.seats.length===2)||world.mode!=='play'||
+   !['menu','c1','c2','c3'].includes(old.scene)||!ready(old))return old;
+  const s=clone(old);s.scene=g.map;s.round=g.round;s.sceneSeq++;s.epoch++;s.loading=true;freshControls(s);return s;
+ }
+ return Object.freeze({layout,doors,create,observe,hint,lights,ready,command,connection,adopt});
+})();
+
+
+;
 // QQZ004. One call advances one 120 Hz tick. State and events are JSON-safe.
 'use strict'
 const QQZRules=(()=>{
@@ -287,14 +404,15 @@ const skills=[
  {K:{cost:20,cd:600,pre:12,span:24,end:18},L:{cost:30,cd:960,pre:8,span:20,end:22}},
  {K:{cost:20,cd:720,pre:18,span:12,end:30},L:{cost:35,cd:1440,pre:12,span:6,end:18}}
 ]
-function cast(p,key,emit){
+function cast(p,key,emit,air){
  let {cost,cd,pre,span,end}=skills[p.choice][key]
  if(p.perks){if(!p.choice&&key==="L")cost=p.perks.LCost;if(p.choice&&key==="K")cd=p.perks.KCooldown}
- if((p.level||1)<(key==='K'?2:3)||!p.ground||p.holding||p.act||p['cd'+key]||p.mp<cost)return
+ if((p.level||1)<(key==='K'?2:3)||(!p.ground&&!air)||p.holding||p.act||p['cd'+key]||p.mp<cost)return
  p.mp-=cost;p.mpDelay=240;p.mpTicks=0;p['cd'+key]=cd
  p.chain=0;p.buffer=false
  const castId=++p.castId,face=p.dir
  p.act={kind:key,castId,age:0,pre,span,end,face,origin:p.x,originY:p.y,targets:[],speed:key==="K"&&!p.choice&&p.perks?p.perks.KRange/span:8.75}
+ if(air)p.act.air=true
  emit(p,'cast',{key,castId,x:p.x,y:p.y,face})
 }
 function begin(p,kind,pre=moves[kind][0],face=p.dir){
@@ -310,7 +428,7 @@ function cancel(p){
  if(p.level)p.chargeLimit=48
  p.act=null;p.chain=p.stop=p.charge=0;p.buffer=p.holding=false
 }
-function action(p,edges,emit,dx){
+function action(p,edges,emit,dx,air){
  let frozen=p.stop>0
  if(frozen)p.stop--
  else if(p.act){
@@ -320,7 +438,7 @@ function action(p,edges,emit,dx){
  if(dx&&!p.act?.castId)p.dir=dx
  for(let press of edges){
   if(press==='K'||press==='L'){
-   if(!frozen)cast(p,press,emit)
+   if(!frozen)cast(p,press,emit,air)
    continue
   }
   if(press!==1&&press!==0)continue
@@ -408,18 +526,27 @@ function timers(p){
  if(p.mpDelay)p.mpDelay--
  else if(p.mp<p.maxMp&&++p.mpTicks===24){p.mp++;p.mpTicks=0}
 }
+const field=s=>s?.chapter===3&&!s.boss
+const support=p=>p.hp&&p.ground&&p.v===0?spans.findIndex(([x,end,y])=>p.x>=x&&p.x<end&&p.y===y):-1
 function move(p,input,emit,s){
  const night=s.chapter===3
- const follow=action(p,input.edges||[],emit,input.dx),old=p.x
+ const follow=action(p,input.edges||[],emit,input.dx,field(s)&&!p.ground),old=p.x
  const dx=p.act?.castId?0:input.dx||0
- if(input.jump&&p.ground&&!p.act?.castId){p.v=-540;p.ground=false;p.land=0}
+ // A downward impulse always crosses the origin top this tick (gravity is positive).
+ // Only skip that surface for this crossing, never a second plate under the same foot.
+ const skip=field(s)&&input.dropThrough&&!p.act?.castId?support(p):-1
+ if(skip>=0){p.v=120;p.ground=false;p.land=0}
+ else if(!input.dropThrough&&input.jump&&p.ground&&!p.act?.castId){p.v=-540;p.ground=false;p.land=0}
  if(p.act?.castId&&p.act.kind==='L'&&!p.choice)p.act.from=old
  p.x=clamp(p.x+follow+(dx*(p.choice&&p.holding?120:200)+p.push)/HZ,s.boss?2924:24,night?(s.boss?3816:s.power.some(Boolean)?2880:2300):2856)
  if(night&&Math.abs(p.x-Math.round(p.x))<1e-8)p.x=Math.round(p.x)
  p.push=Math.sign(p.push)*Math.max(0,Math.abs(p.push)-18)
  let surface=floor
  if(night){
-  for(const [a,b,y] of spans)if(p.x>=a&&p.x<b&&p.y<=y)surface=Math.min(surface,y)
+  for(let i=0;i<spans.length;i++){
+   const [a,b,y]=spans[i]
+   if(i!==skip&&p.x>=a&&p.x<b&&p.y<=y)surface=Math.min(surface,y)
+  }
  }else for(let [x,w,h] of boxes){
   if(p.x+18<=x||p.x-18>=x+w)continue
   if(p.y>floor-h)p.x=old<x?x-18:x+w+18
@@ -432,6 +559,7 @@ function move(p,input,emit,s){
   if(night)p.layer=surface
   p.y=surface;p.v=0;p.ground=true
  }else p.ground=false
+ if(field(s)&&p.act&&!p.act.castId&&!p.ground)p.act.air=true
 }
 // The leader's clock runs even while ordinary hit-stop freezes the body.
 // -1 patrol, 0..71 warning, 72..107 moving front, 108..227 recovery.
@@ -549,9 +677,45 @@ function ampClock(s,m){
  const q=nearest(s,m,210,288)
  if(q){m.age=0;m.dir=Math.sign(q.x-m.x)||m.dir;m.spent.fill(false)}
 }
-function intersects(p,m){
+// All C03 field platforms are one-way. K travels independently of the moving feet.
+// Return a world-space slice for both the active art and the contact test.
+function airBand(p,sign=p.act.face){
+ const a=p.act
+ if(!a?.air||a.age<a.pre||a.age>=a.pre+a.span||a.kind==='L'&&p.choice)return null
+ if(a.kind==='K'){
+  const z=front(p,sign)
+  return {x:z-sign*a.speed,y:a.originY-44,tip:z,half:8}
+ }
+ return {x:p.x,y:p.y-44,tip:clamp(p.x+sign*(a.kind==='L'?36:a.range),0,3840),half:20}
+}
+// Clip relative X and Y against one shared time interval. Independent broad
+// phase boxes would hit at opposite ends of the tick when moving diagonally.
+function crossing(x0,x1,y0,y1,length,half){
+ let lo=0,hi=1
+ function axis(a,b,min,max){
+  if(a===b)return a>=min&&a<=max
+  let left=(min-a)/(b-a),right=(max-a)/(b-a)
+  lo=Math.max(lo,Math.min(left,right));hi=Math.min(hi,Math.max(left,right))
+  return lo<=hi
+ }
+ return axis(x0,x1,0,length)&&axis(y0,y1,-52-half,half)
+}
+function airContact(p,m,from,mx){
+ const a=p.act
+ if(a.kind==='K'){
+  for(const sign of p.choice?[-1,1]:[a.face]){
+   const b=airBand(p,sign)
+   if(b&&b.y-b.half<=m.y&&b.y+b.half>=m.y-52&&(mx-b.x)*sign>=0&&(m.x-b.tip)*sign<=0)return true
+  }
+  return false
+ }
+ const b=airBand(p)
+ return !!b&&crossing((mx-from.x)*a.face,(m.x-p.x)*a.face,from.y-44-m.y,b.y-m.y,Math.abs(b.tip-b.x),b.half)
+}
+function intersects(p,m,from,mx){
  const a=p.act
  if(!a||a.age<a.pre||a.age>=a.pre+a.span||a.targets.includes(m.id))return false
+ if(from&&a.air)return airContact(p,m,from,mx)
  const r=m.id===4?52:0
  if(a.kind==='K'){
   if(a.originY!==m.y)return false
@@ -606,7 +770,7 @@ function danger(s,m,old,emit){
   if(hit){m.spent[i]=true;hurt(s,p,m,dir,emit)}
  }
 }
-function studioStep(s,old,emit){
+function studioStep(s,old,emit,feet){
  const b=s.boss
  if(b){
   if(b.flash)b.flash--
@@ -624,11 +788,12 @@ function studioStep(s,old,emit){
  for(const m of s.mobs){
   if(!m.hp){if(m.fade)m.fade--;continue}
   if(m.flash)m.flash--
+  const mx=m.x
   if(m.id<2&&canHarm(s,m))ampClock(s,m)
   else if(m.stop)m.stop--
   else if(m.stun){m.x=clamp(m.x+m.knock,m.a,m.b);m.stun--}
   else{m.x=clamp(m.x+m.dir*.5,m.a,m.b);if(m.x===m.a||m.x===m.b)m.dir=-m.dir}
-  for(const p of s.players)if(m.hp&&p.hp&&intersects(p,m))connect(s,p,m,p.act,emit)
+  for(const p of s.players)if(m.hp&&p.hp&&intersects(p,m,feet[p.slot-1],mx))connect(s,p,m,p.act,emit)
  }
  for(const m of s.mobs)if(m.hp){
   if(m.id<2)danger(s,m,old,emit)
@@ -666,6 +831,7 @@ function step(s,inputs=[]){
  }
  for(const p of s.players)timers(p)
  const old=s.chapter===3?s.players.map(p=>p.x):null
+ const feet=field(s)?s.players.map(({x,y})=>({x,y})):null
  for(const p of s.players)if(p.hp){
   const input=inputs[p.slot-1]||{}
   move(p,s.boss?.kind==='intro'&&s.boss.age<119?{dx:input.dx,jump:input.jump}:input,emit,s)
@@ -678,7 +844,7 @@ function step(s,inputs=[]){
   }
  }
  growStep(s,emit)
- if(old){studioStep(s,old,emit);pickupEquipment(s,emit);finishGrowth(s);return events}
+ if(old){studioStep(s,old,emit,feet);pickupEquipment(s,emit);finishGrowth(s);return events}
  const hazards=[]
  for(let m of s.mobs){
   if(m.lead&&canHarm(s,m))leadClock(m,s.players)
@@ -735,6 +901,6 @@ function step(s,inputs=[]){
 }
 function pickupEquipment(s,emit){if(!s.equipment||s.mode!=="play"||s.boss)return;for(const p of s.players)if(p.ground&&p.hp)for(const id of E.autoPickup(s.equipment,{seat:p.slot,round:s.equipment.round,map:s.equipment.map,player:{slot:p.slot,hp:p.hp,x:p.x,layer:p.layer??p.y}})){const item=s.equipment.owners[p.slot].inventory.items.find(i=>i.id===id);emit(p,"pickup",{item:id,template:item.template,x:p.x,y:p.y})}}
 function finishGrowth(s){if(!s.growth||s.mode==="play")return;const g=s.growth;if(s.mode==="win")G.clearChapter(g,{type:"stage",mode:"win",round:g.round,map:g.map});G.setPhase(g,"settled");if(s.equipment)E.phase(s.equipment,"settled")}
-return {HZ,spans,plates,airborne,opening,retry,boxes,moves,skills,front,clamp,limit,create,release,step,wave}
+return {HZ,field,support,airBand,spans,plates,airborne,opening,retry,boxes,moves,skills,front,clamp,limit,create,release,step,wave}
 })()
 if(typeof module!=='undefined'&&module.exports)module.exports=QQZRules
